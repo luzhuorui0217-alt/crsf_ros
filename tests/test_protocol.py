@@ -64,6 +64,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(parser.feed(LINK[7:]), [])
         self.assertEqual(parser.feed(LINK), [(0x14, LINK[3:-1])])
 
+    def test_split_stop_frame_with_accidental_internal_crc(self):
+        # 00 02 42 e2 is itself a valid short frame, inside channels 10-13.
+        stop = bytes.fromhex(
+            "c8 18 16 e0 03 1f f8 c0 c7 0a f0 81 0f 7c e0 03 1f f8 00 02 42 e2 81 0f 7c 3e")
+        for split in range(1, len(stop)):
+            parser = Parser()
+            self.assertEqual(parser.feed(stop[:split]), [])
+            self.assertEqual(parser.feed(stop[split:]), [(0x16, stop[3:-1])])
+        self.assertEqual(decode_channels(stop[3:-1])[4], 172)
+
     def test_random_channels_packed_bit_by_bit(self):
         rng = random.Random(42)
         for _ in range(128):

@@ -69,8 +69,18 @@ class Parser:
                     continue
                 end = pos + 2 + length
                 if end <= len(buf):
+                    # A split RC frame may contain the bytes of a complete
+                    # short frame by chance. Only resync ahead of an unfinished
+                    # candidate for usable channel or link messages.
+                    kind = buf[pos + 2]
+                    if partial is not None and not (
+                        (kind == RC_CHANNELS and length >= 24)
+                        or (kind == LINK_STATISTICS and length >= 12)
+                    ):
+                        pos += 1
+                        continue
                     if crc8(buf[pos + 2:end - 1]) == buf[end - 1]:
-                        frames.append((buf[pos + 2], bytes(buf[pos + 3:end - 1])))
+                        frames.append((kind, bytes(buf[pos + 3:end - 1])))
                         pos = end
                         partial = None
                     else:

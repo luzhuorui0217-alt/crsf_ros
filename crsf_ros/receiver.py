@@ -4,13 +4,18 @@ import time
 
 import serial
 
+try:
+    from termios import error as TermiosError
+except ImportError:  # pySerial loopback tests on Windows
+    TermiosError = OSError
+
 from .control import Config, Controller
 from .protocol import Parser
 
 
 class Receiver:
     RETRY_SECONDS = 1.0
-    MAX_READ = 4096
+    MAX_READ = 4095  # Linux noncanonical tty input buffer capacity
 
     def __init__(self, config: Config, addresses=(0xC8, 0x00), *,
                  open_port=serial.Serial, clock=time.monotonic):
@@ -30,7 +35,7 @@ class Receiver:
         if self._port is not None:
             try:
                 self._port.close()
-            except OSError:
+            except (OSError, TermiosError):
                 pass
             self._port = None
 
@@ -54,7 +59,7 @@ class Receiver:
                 # UART data has no receiver-side timestamp. Never treat queued
                 # commands as fresh after a process stall or buffer overload.
                 if (now - self._last_poll >= self.cfg.rc_timeout
-                        or len(data) == self.MAX_READ):
+                        or len(data) >= self.MAX_READ):
                     self._port.reset_input_buffer()
                     self.parser.reset()
                     self.controller.reset()
@@ -64,7 +69,7 @@ class Receiver:
                         if update is not None:
                             sample = update
                 self._last_poll = now
-        except (OSError, ValueError, serial.SerialException) as exc:
+        except (OSError, ValueError, serial.SerialException, TermiosError) as exc:
             self.close()
             self._next_attempt = self._clock() + self.RETRY_SECONDS
             self.error = str(exc)

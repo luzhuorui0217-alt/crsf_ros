@@ -6,6 +6,7 @@ import pty
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import tty
 import xmlrpc.client
@@ -61,7 +62,19 @@ def isolated_master():
         yield
 
 
-def run_test(master_fd, slave_name):
+@contextmanager
+def virtual_uart(path):
+    master_fd, slave_fd = pty.openpty()
+    with os.fdopen(master_fd, "wb", buffering=0) as master:
+        try:
+            tty.setraw(slave_fd)
+            os.symlink(os.ttyname(slave_fd), path)
+            yield master
+        finally:
+            os.close(slave_fd)
+
+
+def run_test(master, slave_name):
     import rospy
     from geometry_msgs.msg import Twist
     from std_msgs.msg import Bool, Float32MultiArray, UInt16MultiArray
@@ -99,7 +112,7 @@ def run_test(master_fd, slave_name):
             if driver.poll() is not None:
                 raise RuntimeError(f"crsf_node exited during {label}")
             if stream:
-                os.write(master_fd, stream)
+                master.write(stream)
             time.sleep(0.02)
             if all(latest.get(k) == v for k, v in expected.items()):
                 print(f"PASS {label}", flush=True)
@@ -126,6 +139,13 @@ def run_test(master_fd, slave_name):
             drive()
             bad_crc = MOVE[:-1] + bytes([MOVE[-1] ^ 1])
             check("corrupt RC with valid telemetry", LINK + bad_crc, False, False, timeout=1.5)
+            drive()
+            master.close()  # Kernel hangup while moving, followed by a new tty.
+            os.unlink(slave_name)
+            check("serial unplug", b"", False, False, timeout=1)
+            with virtual_uart(slave_name) as master:
+                check("reopen with switch high", LINK + MOVE, True, False, timeout=5)
+                drive()
     finally:
         for sub in subscriptions:
             sub.unregister()
@@ -133,11 +153,7 @@ def run_test(master_fd, slave_name):
 
 
 if __name__ == "__main__":
-    with isolated_master():
-        master_fd, slave_fd = pty.openpty()
-        try:
-            tty.setraw(slave_fd)
-            run_test(master_fd, os.ttyname(slave_fd))
-        finally:
-            os.close(master_fd)
-            os.close(slave_fd)
+    with isolated_master(), tempfile.TemporaryDirectory() as directory:
+        device = os.path.join(directory, "receiver")
+        with virtual_uart(device) as uart:
+            run_test(uart, device)

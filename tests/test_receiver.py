@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import serial
 
 from crsf_ros.control import Config, Output
-from crsf_ros.receiver import Receiver
+from crsf_ros.receiver import Receiver, TermiosError
 
 
 LOW = bytes.fromhex("c81816e0031ff8c0c70af0810f7ce0031ff8c0073ef0810f7c33")
@@ -53,6 +53,12 @@ class ReceiverTests(unittest.TestCase):
         self.open_port.side_effect = [OSError("busy"), self.port]
         self.assertEqual(self.poll(0, b""), (Output(), None))
         self.assertEqual(self.rx.error, "busy")
+        self.assertTrue(self.poll(1.1, DRIVE)[0].enabled)
+
+    def test_unplug_during_input_flush(self):
+        self.port.reset_input_buffer.side_effect = [TermiosError("unplug"), None]
+        self.assertEqual(self.poll(0, b""), (Output(), None))
+        self.port.close.assert_called_once()
         self.assertTrue(self.poll(1.1, DRIVE)[0].enabled)
 
     def test_discard_backlog_and_stale_commands(self):

@@ -10,7 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+        include:
+          - runner: ubuntu-24.04-arm
+            pyserial: '3.4'
+          - runner: ubuntu-24.04
+            pyserial: '3.5'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -18,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare pure Python serial dependency
-        run: python3 -m pip install --no-deps --no-compile --target "$RUNNER_TEMP/deps" pyserial==3.5
+        run: python3 -m pip install --no-deps --no-compile --target "$RUNNER_TEMP/deps" pyserial==${{ matrix.pyserial }}
       - name: Build and test in Ubuntu 20.04 with a private ROS master
         run: |
           docker run --rm --network none \
