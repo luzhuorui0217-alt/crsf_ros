@@ -6,6 +6,7 @@
 
 | 接收机输出 | 启动文件 | 默认串口 | 速度话题 | 底盘映射 |
 | --- | --- | --- | --- | --- |
+| SBUS 美手双摇杆 | [manual.launch](launch/manual.launch) | 100000 8E2 | `/cmd_vel_manual` | CH3 前后、CH1 转向、CH10 模式、CH9 速度档 |
 | D4WD SBUS | [sbus.launch](launch/sbus.launch) | 100000 8E2 | `/cmd_vel_rc` | CH2 前后、CH1 横移、CH4 旋转、CH10 模式 |
 | CRSF | [crsf.launch](launch/crsf.launch) | 420000 8N1 | `/cmd_vel` | CH2 前后、CH1 转向、CH5 使能 |
 
@@ -18,7 +19,7 @@
 ```bash
 source /opt/ros/noetic/setup.bash
 sudo apt update
-sudo apt install git python3-serial python3-yaml ros-noetic-geometry-msgs ros-noetic-std-msgs
+sudo apt install git python3-serial python3-yaml ros-noetic-geometry-msgs ros-noetic-std-msgs ros-noetic-sensor-msgs
 mkdir -p ~/catkin_ws/src
 cd ~/catkin_ws/src
 git clone https://github.com/luzhuorui0217-alt/crsf_ros.git
@@ -33,10 +34,59 @@ source devel/setup.bash
 
 ```bash
 source /opt/ros/noetic/setup.bash
+sudo apt install ros-noetic-sensor-msgs
 cd ~/catkin_ws
 git -C src/crsf_ros pull --ff-only
 catkin_make
 source devel/setup.bash
+```
+
+## 美手布局与手动速度转换
+
+使用 SBUS 接收机时，先按下方的 SBUS 接线说明确认信号反相和串口参数。停止之前单独运行的驱动，再执行以下命令。
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+roslaunch crsf_ros manual.launch port:=/dev/ttyUSB0
+```
+
+`manual.launch` 同时启动串口驱动 `sbus_node` 和速度转换节点 `rc_manual_node`。驱动独占串口，发布 `/sbus/joy` 和原有通道诊断信息，关闭原来的 `/cmd_vel_rc` 输出。转换节点只向 `/cmd_vel_manual` 发布速度，默认 50 Hz。联合启动时 `/sbus/enabled` 始终为假，手动使能状态请看 `/rc/manual_enabled`。
+
+| 操作 | 默认输入 | 对应输出 |
+| --- | --- | --- |
+| 左摇杆上下 | CH3，向上通道值增大 | 前进 `linear.x > 0`、后退 `linear.x < 0` |
+| 右摇杆左右 | CH1，向右通道值增大 | 左转 `angular.z > 0`、右转 `angular.z < 0` |
+| 三段拨杆 | CH10，低 / 中 / 高 | 停车 / 手动 / 自动 |
+| 两段拨杆 | CH9，低 / 高 | 低速 ±0.25 m/s、±0.5 rad/s / 高速 ±0.5 m/s、±1.0 rad/s |
+
+### 首次验证与行驶
+
+1. 断开动力或架空驱动轮。先加上 `cmd_vel_topic:=/rc/test_velocity` 启动，检查 `rostopic echo /sbus/channels`。数组下标从 0 开始，确认 CH3 和 CH1 在回中时接近 0。若左摇杆不自动回中，需要手动放在中位，拉到底会请求倒车。
+2. CH9 选低速，CH10 拨到停车挡，两个速度轴回中。保持回中，将 CH10 拨到中间手动挡，确认 `/rc/manual_enabled` 为真。启动或失联恢复后，未完成停车回中时 `/rc/mode` 保持 0。
+3. 逐一推动摇杆，查看 `rostopic echo /rc/test_velocity`，确认正负号和两档上限。除 `linear.x` 与 `angular.z` 外，其余分量均为零。切换速度档立即改变限幅，建议回中后换档。
+4. 拨回停车挡或切入自动挡，手动速度均归零。自动切回手动时，如果摇杆偏离中位，需先回中再推动。测试关闭遥控器、拔出串口，确认模式回到停车且恢复后不会自行运动。验证完成后去掉测试话题重映射并重启。
+
+### 模式与接口
+
+| 话题 | 类型 | 说明 |
+| --- | --- | --- |
+| `/sbus/joy` | `sensor_msgs/Joy` | 转换节点输入，`axes[0..15]` 对应归一化 CH1–CH16，`buttons[0]` 为同一批数据的有效标志 |
+| `/cmd_vel_manual` | `geometry_msgs/Twist` | 仅手动挡且已使能时允许非零速度 |
+| `/rc/mode` | `std_msgs/UInt8` | 0 停车、1 手动、2 自动。输入无效时回到 0 |
+| `/rc/high_speed` | `std_msgs/Bool` | true 表示高速，失联时为 false |
+| `/rc/manual_enabled` | `std_msgs/Bool` | 手动模式且完成回中检查后为 true |
+
+**自动挡只提供模式信号。** 本包不启动导航，也不向 `/cmd_vel` 写入指令。若底盘同时使用导航和遥控，需要下游仲裁节点按 `/rc/mode` 选择速度源。停车、模式消息超时或指令超时应停车，手动挡仅在 `/rc/manual_enabled` 为真时采用手动指令，自动挡由独立导航源供给速度。由于手动话题在自动挡仍持续发布零速度，请按模式选择，不能只按消息是否到达决定优先级。
+
+[config/manual.yaml](config/manual.yaml) 可调整通道、反向、两档速度上限、死区、超时和发布频率。CH10 归一化值 ≤ −0.5 为停车，绝对值 ≤ 0.25 为手动，≥ 0.5 为自动，过渡区输出停车。CH9 大于 0.5 时选择高速。速度轴在 ±0.05 死区内归零，死区外连续缩放到相应上限。CH10 和 CH9 的方向可分别用 `invert_mode` 和 `invert_speed` 调整。
+
+转换节点检查有效标志、16 路数值和时间戳，使用单调时钟监控停发。输入无效、遇到失控帧或 0.15 秒内没有新输入，均锁回停车挡。收到停车回中操作后才可重新选择手动或自动。用于转换的通道标定和失控标志检查来自 [config/sbus.yaml](config/sbus.yaml)，原驱动的三轴速度映射不参与手动速度计算。
+
+如需分开调试，可在两个终端分别执行以下命令。只启动一次串口驱动。
+
+```bash
+roslaunch crsf_ros sbus.launch port:=/dev/ttyUSB0 publish_cmd_vel:=false
+roslaunch crsf_ros manual.launch start_driver:=false
 ```
 
 ## D4WD SBUS 接线与启动
@@ -168,4 +218,4 @@ python3 -m unittest discover -s tests -v
 python3 tools/ros_smoke.py
 ```
 
-单元测试覆盖两种协议、通道映射、失联状态机、串口异常与 pySerial 回环。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口，通过实际 `roslaunch` 分别启动两种模式，检查对应话题。可用 `python3 tools/ros_smoke.py sbus` 单独测试 SBUS。测试速度重映射到 `/crsf_test/velocity`。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。
+单元测试覆盖两种协议、通道映射、模式与速度转换、失联状态机、串口异常与 pySerial 回环。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口，分别测试 CRSF、SBUS 和手动双节点。用 `python3 tools/ros_smoke.py manual` 可单独验证从串口到 `/cmd_vel_manual` 的完整链路及话题连接。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。

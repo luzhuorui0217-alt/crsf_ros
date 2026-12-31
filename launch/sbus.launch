@@ -3,9 +3,11 @@
   <arg name="port" default="/dev/ttyUSB0"/>
   <arg name="baudrate" default="100000"/>
   <arg name="cmd_vel_topic" default="cmd_vel_rc"/>
+  <arg name="publish_cmd_vel" default="true"/>
   <node name="sbus_node" pkg="crsf_ros" type="crsf_node" output="screen" clear_params="true">
     <rosparam command="load" file="$(arg config)"/>
     <param name="protocol" value="sbus" type="str"/>
+    <param name="publish_cmd_vel" value="$(arg publish_cmd_vel)" type="bool"/>
     <param name="port" value="$(arg port)" type="str"/>
     <param name="baudrate" value="$(arg baudrate)" type="int"/>
     <remap from="cmd_vel" to="$(arg cmd_vel_topic)"/>

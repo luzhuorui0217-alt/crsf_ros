@@ -7,6 +7,7 @@ from dataclasses import fields
 
 import rospy
 from geometry_msgs.msg import Twist
+from sensor_msgs.msg import Joy
 from std_msgs.msg import Bool, Float32MultiArray, Int16MultiArray, UInt8, UInt16MultiArray
 
 from crsf_ros.control import Config, Output
@@ -15,30 +16,42 @@ from crsf_ros.sbus import SbusConfig
 
 
 class Driver:
-    def __init__(self, receiver):
+    def __init__(self, receiver, publish_cmd_vel):
         self.receiver = receiver
         self.sbus = isinstance(receiver.cfg, SbusConfig)
         ns = "sbus/" if self.sbus else "crsf/"
-        self._cmd = rospy.Publisher("cmd_vel", Twist, queue_size=1)
+        self._cmd = (rospy.Publisher("cmd_vel", Twist, queue_size=1)
+                     if publish_cmd_vel else None)
         self._raw = rospy.Publisher(ns + "channels_raw", UInt16MultiArray, queue_size=1)
         self._axes = rospy.Publisher(ns + "channels", Float32MultiArray, queue_size=1)
         self._connected = rospy.Publisher(ns + "connected", Bool, queue_size=1)
         self._enabled = rospy.Publisher(ns + "enabled", Bool, queue_size=1)
         if self.sbus:
+            self._joy = rospy.Publisher(ns + "joy", Joy, queue_size=1)
             self._mapped = rospy.Publisher(ns + "channels_mapped", Int16MultiArray, queue_size=1)
             self._flags = rospy.Publisher(ns + "flags", UInt8, queue_size=1)
         self._lock = threading.RLock()
         self._stopped = False
         rospy.on_shutdown(self.stop)
 
-    def _publish(self, state):
-        cmd = Twist()
-        cmd.linear.x = state.linear
-        cmd.linear.y = state.lateral
-        cmd.angular.z = state.angular
-        self._cmd.publish(cmd)
+    def _publish(self, state, sample=None):
+        if self._cmd is not None:
+            cmd = Twist()
+            cmd.linear.x = state.linear
+            cmd.linear.y = state.lateral
+            cmd.angular.z = state.angular
+            self._cmd.publish(cmd)
         self._connected.publish(Bool(data=state.connected))
-        self._enabled.publish(Bool(data=state.enabled))
+        self._enabled.publish(Bool(data=self._cmd is not None and state.enabled))
+        # Never repeat a previously valid sample during silence. The axes and
+        # their validity travel together so subscribers need no topic pairing.
+        if self.sbus and (sample is not None or not state.connected):
+            good = state.connected and not self.receiver.input_fault
+            joy = Joy()
+            joy.header.stamp = rospy.Time.now()
+            joy.axes = sample.normalized if good else [0.0] * 16
+            joy.buttons = [int(good)]
+            self._joy.publish(joy)
 
     def stop(self):
         with self._lock:
@@ -62,7 +75,7 @@ class Driver:
                     state, sample = self.receiver.poll()
                     if self._stopped:
                         break
-                    self._publish(state)
+                    self._publish(state, sample)
                     if sample is not None:
                         self._raw.publish(UInt16MultiArray(data=sample.raw))
                         self._axes.publish(Float32MultiArray(data=sample.normalized))
@@ -72,7 +85,7 @@ class Driver:
                 if self.receiver.error and start - last_warning >= 5.0:
                     rospy.logwarn("RC serial error, retrying: %s", self.receiver.error)
                     last_warning = start
-                status = (state.connected, state.enabled)
+                status = (state.connected, self._cmd is not None and state.enabled)
                 if previous != status:
                     rospy.loginfo("RC connected=%s enabled=%s", *status)
                     previous = status
@@ -92,11 +105,14 @@ def main():
         cfg = config_class(**{f.name: rospy.get_param("~" + f.name, f.default)
                               for f in fields(config_class)})
         receiver = Receiver(cfg, rospy.get_param("~addresses", [0xC8, 0x00]))
+        publish_cmd_vel = rospy.get_param("~publish_cmd_vel", True)
+        if type(publish_cmd_vel) is not bool:
+            raise ValueError("publish_cmd_vel must be a boolean")
     except (TypeError, ValueError) as exc:
         rospy.logfatal("Invalid RC configuration: %s", exc)
         raise SystemExit(2)
     rospy.loginfo("Listening for %s on %s at %d baud", protocol.upper(), cfg.port, cfg.baudrate)
-    Driver(receiver).run()
+    Driver(receiver, publish_cmd_vel).run()
 
 
 if __name__ == "__main__":

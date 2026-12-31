@@ -37,6 +37,7 @@ class Receiver:
         self._next_attempt = 0.0
         self._last_poll = None
         self.error = None
+        self.input_fault = False
 
     def close(self):
         self.parser.reset()
@@ -52,6 +53,7 @@ class Receiver:
         """Return the latest output and at most one new channel sample."""
         now = self._clock()
         sample = None
+        self.input_fault = False
         try:
             if self._port is None and now >= self._next_attempt:
                 self._port = self._open(
@@ -76,6 +78,10 @@ class Receiver:
                     for kind, payload in self.parser.feed(data):
                         update = self.controller.accept(kind, payload, now)
                         if update is not None:
+                            # A later good frame in this read must not mask an
+                            # earlier failsafe from the downstream controller.
+                            if not self.controller.output(now).connected:
+                                self.input_fault = True
                             sample = update
                 self._last_poll = now
         except (OSError, ValueError, serial.SerialException, TermiosError) as exc:

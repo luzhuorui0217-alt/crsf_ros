@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""ROS 1 manual velocity source. The serial port belongs to the SBUS driver."""
+
+import threading
+import time
+from dataclasses import fields
+
+import rospy
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import Joy
+from std_msgs.msg import Bool, UInt8
+
+from crsf_ros.manual import Command, ManualConfig, ManualController
+
+
+class ManualNode:
+    def __init__(self, cfg):
+        self.control = ManualController(cfg)
+        self._lock = threading.RLock()
+        self._stopped = False
+        self._cmd = rospy.Publisher("cmd_vel_manual", Twist, queue_size=1)
+        self._mode = rospy.Publisher("rc/mode", UInt8, queue_size=1)
+        self._fast = rospy.Publisher("rc/high_speed", Bool, queue_size=1)
+        self._enabled = rospy.Publisher("rc/manual_enabled", Bool, queue_size=1)
+        self._input = rospy.Subscriber("sbus/joy", Joy, self.on_input,
+                                       queue_size=1, tcp_nodelay=True)
+        rospy.on_shutdown(self.stop)
+
+    def on_input(self, msg):
+        with self._lock:
+            if self._stopped:
+                return
+            valid = len(msg.buttons) == 1 and msg.buttons[0] == 1
+            # Reject old queued data, and also watch local monotonic time so a
+            # paused /clock cannot keep the robot moving.
+            age = (rospy.Time.now() - msg.header.stamp).to_sec()
+            self.control.update(msg.axes, valid, time.monotonic(), age)
+
+    def publish(self, command):
+        velocity = Twist()
+        velocity.linear.x = command.linear
+        velocity.angular.z = command.angular
+        self._cmd.publish(velocity)
+        self._mode.publish(UInt8(data=int(command.mode)))
+        self._fast.publish(Bool(data=command.high_speed))
+        self._enabled.publish(Bool(data=command.enabled))
+
+    def stop(self):
+        with self._lock:
+            if not self._stopped:
+                self._stopped = True
+                self.control.reset()
+                self.publish(Command())
+
+    def run(self):
+        period = 1.0 / self.control.cfg.publish_rate
+        previous = None
+        try:
+            while not rospy.is_shutdown():
+                start = time.monotonic()
+                with self._lock:
+                    if self._stopped:
+                        break
+                    cmd = self.control.output(time.monotonic())
+                    self.publish(cmd)
+                status = (cmd.mode.name, cmd.enabled, cmd.high_speed)
+                if status != previous:
+                    rospy.loginfo("RC mode=%s manual_enabled=%s high_speed=%s", *status)
+                    previous = status
+                time.sleep(max(0.0, start + period - time.monotonic()))
+        finally:
+            self.stop()
+
+
+if __name__ == "__main__":
+    rospy.init_node("rc_manual_node")
+    try:
+        config = ManualConfig(**{f.name: rospy.get_param("~" + f.name, f.default)
+                                 for f in fields(ManualConfig)})
+    except (TypeError, ValueError) as exc:
+        rospy.logfatal("Invalid manual velocity parameters: %s", exc)
+        raise SystemExit(2)
+    ManualNode(config).run()

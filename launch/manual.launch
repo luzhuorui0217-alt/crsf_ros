@@ -1,0 +1,22 @@
+<launch>
+  <arg name="port" default="/dev/ttyUSB0"/>
+  <arg name="baudrate" default="100000"/>
+  <arg name="start_driver" default="true"/>
+  <arg name="sbus_config" default="$(find crsf_ros)/config/sbus.yaml"/>
+  <arg name="config" default="$(find crsf_ros)/config/manual.yaml"/>
+  <arg name="input_topic" default="sbus/joy"/>
+  <arg name="cmd_vel_topic" default="cmd_vel_manual"/>
+
+  <include file="$(find crsf_ros)/launch/sbus.launch" if="$(arg start_driver)">
+    <arg name="port" value="$(arg port)"/>
+    <arg name="baudrate" value="$(arg baudrate)"/>
+    <arg name="config" value="$(arg sbus_config)"/>
+    <arg name="publish_cmd_vel" value="false"/>
+  </include>
+
+  <node name="rc_manual_node" pkg="crsf_ros" type="rc_manual_node" output="screen" clear_params="true">
+    <rosparam command="load" file="$(arg config)"/>
+    <remap from="sbus/joy" to="$(arg input_topic)"/>
+    <remap from="cmd_vel_manual" to="$(arg cmd_vel_topic)"/>
+  </node>
+</launch>

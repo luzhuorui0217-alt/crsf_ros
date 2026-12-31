@@ -110,6 +110,9 @@ class SbusTests(unittest.TestCase):
             self.assertEqual(self.poll(frame(x=1659, flags=flags)), Output())
             self.assertEqual(self.poll(HIGH + MOVE), Output(True))
         self.assertEqual(self.poll(DRIVE + frame(flags=8) + MOVE), Output(True))
+        self.assertTrue(self.rx.input_fault)
+        self.poll(NEUTRAL)
+        self.assertFalse(self.rx.input_fault)
 
     def test_digital_channel_opt_in_and_direction(self):
         cfg = SbusConfig(strict_flags=False, invert_linear=True, invert_angular=True,
