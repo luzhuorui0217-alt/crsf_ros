@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>crsf_ros</name>
+  <version>0.1.0</version>
+  <description>CRSF serial receiver, channel telemetry and guarded Twist commands for ROS Noetic.</description>
+  <maintainer email="260002257+luzhuorui0217-alt@users.noreply.github.com">luzhuorui0217-alt</maintainer>
+  <license>Unspecified</license>
+  <url type="repository">https://github.com/luzhuorui0217-alt/crsf_ros</url>
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <exec_depend>python3-serial</exec_depend>
+  <exec_depend>roslaunch</exec_depend>
+  <test_depend>python3-yaml</test_depend>
+</package>

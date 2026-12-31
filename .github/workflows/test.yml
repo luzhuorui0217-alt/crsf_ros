@@ -1,0 +1,35 @@
+name: ROS Noetic
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare pure Python serial dependency
+        run: python3 -m pip install --no-deps --no-compile --target "$RUNNER_TEMP/deps" pyserial==3.5
+      - name: Build and test in Ubuntu 20.04 with a private ROS master
+        run: |
+          docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE:/ws/src/crsf_ros:ro" \
+            -v "$RUNNER_TEMP/deps:/deps:ro" \
+            -w /ws ros:noetic-ros-base-focal bash -ec '
+              uname -m
+              export PYTHONPATH="/deps:$PYTHONPATH"
+              catkin_make
+              source devel/setup.bash
+              cd src/crsf_ros
+              python3 -m unittest discover -s tests -v
+              python3 tools/ros_smoke.py
+            '

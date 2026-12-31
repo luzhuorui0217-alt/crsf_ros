@@ -1,0 +1,20 @@
+# 串口路径与波特率通过 roslaunch 的 port 和 baudrate 参数设置。
+addresses: [0xC8, 0x00]  # 允许的帧首字节
+publish_rate: 50.0       # Hz，速度和状态发布频率
+rc_timeout: 0.30         # s，距上次有效通道帧的最长时间
+link_timeout: 1.0        # s，收到过 0x14 后监控其超时
+require_link_stats: false # true 时必须收到有效且非零的上行 LQ 才能连接
+
+channel_min: 172
+channel_mid: 992
+channel_max: 1811
+deadzone: 0.05           # 仅作用于速度轴，死区外连续缩放
+
+# 通道从 1 开始。启动和重连后需要回中并将使能开关从低拨到高。
+linear_channel: 2
+angular_channel: 1
+enable_channel: 5        # 0 表示仅要求回中，无需使能开关
+invert_linear: false
+invert_angular: true
+max_linear: 0.5          # m/s
+max_angular: 1.0         # rad/s

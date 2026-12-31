@@ -1,0 +1,72 @@
+"""Nonblocking serial I/O and recovery, independent of the ROS clock."""
+
+import time
+
+import serial
+
+from .control import Config, Controller
+from .protocol import Parser
+
+
+class Receiver:
+    RETRY_SECONDS = 1.0
+    MAX_READ = 4096
+
+    def __init__(self, config: Config, addresses=(0xC8, 0x00), *,
+                 open_port=serial.Serial, clock=time.monotonic):
+        self.cfg = config
+        self.parser = Parser(addresses)
+        self.controller = Controller(config)
+        self._open = open_port
+        self._clock = clock
+        self._port = None
+        self._next_attempt = 0.0
+        self._last_poll = None
+        self.error = None
+
+    def close(self):
+        self.parser.reset()
+        self.controller.reset()
+        if self._port is not None:
+            try:
+                self._port.close()
+            except OSError:
+                pass
+            self._port = None
+
+    def poll(self):
+        """Return the latest output and at most one new channel sample."""
+        now = self._clock()
+        sample = None
+        try:
+            if self._port is None and now >= self._next_attempt:
+                self._port = self._open(
+                    port=self.cfg.port, baudrate=self.cfg.baudrate,
+                    bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
+                    stopbits=serial.STOPBITS_ONE, timeout=0, exclusive=True,
+                )
+                self._port.reset_input_buffer()
+                self._last_poll = self._clock()
+                self.error = None
+            if self._port is not None:
+                data = self._port.read(self.MAX_READ)
+                now = self._clock()
+                # UART data has no receiver-side timestamp. Never treat queued
+                # commands as fresh after a process stall or buffer overload.
+                if (now - self._last_poll >= self.cfg.rc_timeout
+                        or len(data) == self.MAX_READ):
+                    self._port.reset_input_buffer()
+                    self.parser.reset()
+                    self.controller.reset()
+                else:
+                    for kind, payload in self.parser.feed(data):
+                        update = self.controller.accept(kind, payload, now)
+                        if update is not None:
+                            sample = update
+                self._last_poll = now
+        except (OSError, ValueError, serial.SerialException) as exc:
+            self.close()
+            self._next_attempt = self._clock() + self.RETRY_SECONDS
+            self.error = str(exc)
+            sample = None
+        return self.controller.output(self._clock()), sample
