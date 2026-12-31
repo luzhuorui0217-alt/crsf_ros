@@ -6,6 +6,7 @@
 
 | 接收机输出 | 启动文件 | 默认串口 | 速度话题 | 底盘映射 |
 | --- | --- | --- | --- | --- |
+| SBUS 遥控与导航仲裁 | [control.launch](launch/control.launch) | 100000 8E2 | `/cmd_vel` | CH10 选模式，手动时按住 CH6，自动时接收 `/cmd_vel_nav` |
 | SBUS 美手双摇杆 | [manual.launch](launch/manual.launch) | 100000 8E2 | `/cmd_vel_manual` | CH3 前后、CH1 转向、CH10 模式、CH9 速度档 |
 | D4WD SBUS | [sbus.launch](launch/sbus.launch) | 100000 8E2 | `/cmd_vel_rc` | CH2 前后、CH1 横移、CH4 旋转、CH10 模式 |
 | CRSF | [crsf.launch](launch/crsf.launch) | 420000 8N1 | `/cmd_vel` | CH2 前后、CH1 转向、CH5 使能 |
@@ -41,6 +42,76 @@ catkin_make
 source devel/setup.bash
 ```
 
+## 统一速度仲裁
+
+[control.launch](launch/control.launch) 同时启动 SBUS 驱动、手动速度转换和仲裁三个节点。请先停止之前单独启动的驱动和转换节点。首次调试把最终输出重映射到测试话题，保持底盘动力断开。
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+roslaunch crsf_ros control.launch port:=/dev/ttyUSB0 output_topic:=/rc/test_cmd_vel
+```
+
+另开终端，检查速度、仲裁原因和锁止状态。
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+rostopic echo /rc/test_cmd_vel
+rostopic echo /cmd_vel_arbiter/status
+rostopic echo /cmd_vel_arbiter/stop_latched
+```
+
+验证方向、档位、按键和停车后，关闭测试节点并使用正式启动命令。
+
+```bash
+roslaunch crsf_ros control.launch port:=/dev/ttyUSB0
+```
+
+若已经单独运行**本版本**的 `manual.launch`，只需在另一个终端运行 `roslaunch crsf_ros arbiter.launch`，不要再启动 `control.launch`。旧版本缺少 CH6 按键状态，需先更新并重启手动节点。
+
+### 速度来源与停车条件
+
+| 当前条件 | 仲裁节点的 `/cmd_vel` 输出 |
+| --- | --- |
+| 急停、严重故障或停车请求已触发，或尚未复位 | 零速度，保持锁止 |
+| 遥控失联、连接或模式消息过期、模式非法、停车挡 | 零速度 |
+| CH10 中位手动挡，手动已使能，且持续按住 CH6 | 采用新鲜的 `/cmd_vel_manual` |
+| 松开 CH6，或手动使能和按键状态缺失、过期 | 零速度 |
+| CH10 高位自动挡且遥控连接有效 | 采用新鲜的 `/cmd_vel_nav`，无需按 CH6 |
+| 选中来源无新指令、超时或包含 NaN、无穷值 | 零速度，不会改用另一来源 |
+
+CH10 低位为停车挡。启动及遥控恢复时先将 CH10 拨低，CH3 和 CH1 回中。手动行驶时将 CH10 拨到中位，按住 CH6 再推摇杆。CH6 只影响手动挡，归一化读数大于 0.5 表示按下。按键通道和极性可在 [manual.yaml](config/manual.yaml) 中调整。
+
+切换速度来源或失去使能时清空旧指令。转换期间至少输出一轮零速度，随后只接受新来源在放行后发来的指令。即使导航持续发布，手动挡松键或手动指令超时也不会让导航接管。
+
+### 导航与底盘接入
+
+手动节点发布 `/cmd_vel_manual`，导航节点发布 `/cmd_vel_nav`，底盘只订阅仲裁节点发布的 `/cmd_vel`，三者均为 `geometry_msgs/Twist`。本包不启动导航、底盘驱动或 CAN 通信。请在已有的 [move_base 节点](https://github.com/ros-planning/navigation/blob/noetic-devel/move_base/src/move_base.cpp) 的 `<node>` 内加入这一行，将其默认速度话题单独重映射。
+
+```xml
+<remap from="cmd_vel" to="/cmd_vel_nav"/>
+```
+
+正式运行时用 `rostopic info /cmd_vel` 检查发布者，应该只有 `/cmd_vel_arbiter`。导航消息未额外限幅，需在规划器和底盘配置适用的速度上限。可通过 `nav_topic`、`output_topic` 修改话题名，两个速度输入和最终输出必须互不相同。
+
+### 信号与锁止复位
+
+| 输入话题 | 类型 | 用途 |
+| --- | --- | --- |
+| `/sbus/connected` | `std_msgs/Bool` | 手动与自动均要求持续连接 |
+| `/rc/mode` | `std_msgs/UInt8` | 0 停车、1 手动、2 自动 |
+| `/rc/manual_enabled` | `std_msgs/Bool` | 手动挡完成回中检查 |
+| `/rc/deadman` | `std_msgs/Bool` | CH6 按住为 true |
+| `/rc/stop_selected` | `std_msgs/Bool` | CH10 确实拨低且两个摇杆回中时为 true |
+| `/emergency_stop` | `std_msgs/Bool` | 急停，启动参数 `emergency_stop_topic` |
+| `/chassis_fault` | `std_msgs/Bool` | 严重故障，启动参数 `fault_topic` |
+| `/stop_request` | `std_msgs/Bool` | 外部停车请求，启动参数 `stop_topic` |
+
+最后三路为预留的事件信号，未接入时不阻止运行。任一路收到 true 都会锁止，信号停止发布不会解除锁止。排除故障后，所有已触发来源须分别发回 false，再在遥控连接正常时将 CH10 拨到停车挡并回中，确认 `/cmd_vel_arbiter/stop_latched` 为 false 后才能重新选择速度源。单纯上报模式 0 无法代替物理停车回中。
+
+锁止状态仅在仲裁进程运行期间保留。外部信号源应持续发布当前状态或使用 ROS 锁存发布，让节点重启后能收到仍然有效的故障。软件输出零速度不能替代硬件急停、驱动器制动和底盘独立超时停车。
+
+[arbiter.yaml](config/arbiter.yaml) 默认以 50 Hz 发布，手动速度超时 0.15 秒、导航速度超时 0.50 秒、遥控状态超时 0.20 秒。速度时效按本机单调时钟从收到消息开始计时，判定在输出周期执行。请按实际控制频率调整。诊断话题 `/cmd_vel_arbiter/status` 为 `std_msgs/String`，显示 `manual`、`nav` 或当前的停车原因。`/cmd_vel_arbiter/stop_latched` 为 `std_msgs/Bool`，仅表示外部停车锁止。
+
 ## 美手布局与手动速度转换
 
 使用 SBUS 接收机时，先按下方的 SBUS 接线说明确认信号反相和串口参数。停止之前单独运行的驱动，再执行以下命令。
@@ -58,6 +129,7 @@ roslaunch crsf_ros manual.launch port:=/dev/ttyUSB0
 | 右摇杆左右 | CH1，向右通道值增大 | 左转 `angular.z > 0`、右转 `angular.z < 0` |
 | 三段拨杆 | CH10，低 / 中 / 高 | 停车 / 手动 / 自动 |
 | 两段拨杆 | CH9，低 / 高 | 低速 ±0.25 m/s、±0.5 rad/s / 高速 ±0.5 m/s、±1.0 rad/s |
+| 按住使能键 | CH6，高位 | 发布 `/rc/deadman`，由仲裁节点决定是否放行手动速度 |
 
 ### 首次验证与行驶
 
@@ -76,7 +148,7 @@ roslaunch crsf_ros manual.launch port:=/dev/ttyUSB0
 | `/rc/high_speed` | `std_msgs/Bool` | true 表示高速，失联时为 false |
 | `/rc/manual_enabled` | `std_msgs/Bool` | 手动模式且完成回中检查后为 true |
 
-**自动挡只提供模式信号。** 本包不启动导航，也不向 `/cmd_vel` 写入指令。若底盘同时使用导航和遥控，需要下游仲裁节点按 `/rc/mode` 选择速度源。停车、模式消息超时或指令超时应停车，手动挡仅在 `/rc/manual_enabled` 为真时采用手动指令，自动挡由独立导航源供给速度。由于手动话题在自动挡仍持续发布零速度，请按模式选择，不能只按消息是否到达决定优先级。
+单独运行 `manual.launch` 时，自动挡只提供模式信号。为兼容原有接口，`/cmd_vel_manual` 是候选速度，松开 CH6 时它仍可能非零。使用按住使能保护时，底盘应订阅仲裁后的 `/cmd_vel`。
 
 [config/manual.yaml](config/manual.yaml) 可调整通道、反向、两档速度上限、死区、超时和发布频率。CH10 归一化值 ≤ −0.5 为停车，绝对值 ≤ 0.25 为手动，≥ 0.5 为自动，过渡区输出停车。CH9 大于 0.5 时选择高速。速度轴在 ±0.05 死区内归零，死区外连续缩放到相应上限。CH10 和 CH9 的方向可分别用 `invert_mode` 和 `invert_speed` 调整。
 
@@ -216,6 +288,7 @@ source ~/catkin_ws/devel/setup.bash
 cd ~/catkin_ws/src/crsf_ros
 python3 -m unittest discover -s tests -v
 python3 tools/ros_smoke.py
+python3 tools/arbiter_smoke.py
 ```
 
-单元测试覆盖两种协议、通道映射、模式与速度转换、失联状态机、串口异常与 pySerial 回环。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口，分别测试 CRSF、SBUS 和手动双节点。用 `python3 tools/ros_smoke.py manual` 可单独验证从串口到 `/cmd_vel_manual` 的完整链路及话题连接。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。
+单元测试覆盖协议、通道映射、速度转换、失联、仲裁与串口异常。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口。`ros_smoke.py` 测试 CRSF、SBUS 和手动双节点。`arbiter_smoke.py` 启动三节点，模拟导航与外部安全信号并核对最终速度。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。

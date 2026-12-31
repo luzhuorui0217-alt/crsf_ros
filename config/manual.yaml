@@ -3,10 +3,12 @@ linear_channel: 3        # 左摇杆上下，前推为正
 steering_channel: 1      # 右摇杆左右，假定向右时通道值增大
 mode_channel: 10         # 低/中/高 = 停车/手动/自动
 speed_channel: 9         # 低/高 = 低速/高速
+deadman_channel: 6       # 手动仲裁使能键，归一化值 > 0.5 表示按住
 invert_linear: false
 invert_steering: true    # ROS 左转为正，右转为负
 invert_mode: false
 invert_speed: false
+invert_deadman: false
 
 # 低速、高速下的绝对速度上限，可按底盘能力下调
 low_linear: 0.25         # m/s

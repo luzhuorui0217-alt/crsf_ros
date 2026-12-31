@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""ROS 1 endpoint for the chassis command. All input callbacks share one lock."""
+
+import threading
+import time
+from dataclasses import fields
+
+import rospy
+from geometry_msgs.msg import Twist
+from std_msgs.msg import Bool, String, UInt8
+
+from crsf_ros.arbiter import ArbiterConfig, Decision, STOP_SIGNALS, VelocityArbiter
+
+
+class ArbiterNode:
+    def __init__(self, config):
+        self._control = VelocityArbiter(config)
+        self._lock = threading.RLock()
+        self._stopped = False
+        self._previous = None
+        velocity_topics = ("cmd_vel", "cmd_vel_manual", "cmd_vel_nav")
+        if len({rospy.resolve_name(name) for name in velocity_topics}) != 3:
+            raise ValueError("cmd_vel, cmd_vel_manual and cmd_vel_nav must be distinct")
+        self._cmd = rospy.Publisher("cmd_vel", Twist, queue_size=1)
+        self._status = rospy.Publisher("~status", String, queue_size=1)
+        self._latched = rospy.Publisher("~stop_latched", Bool, queue_size=1)
+        self._inputs = [
+            rospy.Subscriber("cmd_vel_" + key, Twist, self._velocity, key,
+                             queue_size=1, tcp_nodelay=True)
+            for key in ("manual", "nav")
+        ]
+        signals = (
+            ("sbus/connected", Bool, "connected"),
+            ("rc/mode", UInt8, "mode"),
+            ("rc/manual_enabled", Bool, "manual_enabled"),
+            ("rc/deadman", Bool, "deadman"),
+            ("rc/stop_selected", Bool, "stop_selected"),
+        )
+        for topic, msg_type, key in signals:
+            self._inputs.append(rospy.Subscriber(
+                topic, msg_type, self._signal, key, queue_size=1, tcp_nodelay=True))
+        # Keep every edge of the optional event-driven stop signals. A True
+        # immediately followed by False must still latch the stop.
+        for key in STOP_SIGNALS:
+            self._inputs.append(rospy.Subscriber(
+                key, Bool, self._signal, key, queue_size=None, tcp_nodelay=True))
+        rospy.on_shutdown(self.stop)
+
+    def _signal(self, msg, key):
+        with self._lock:
+            if not self._stopped:
+                self._control.signal(key, msg.data, time.monotonic())
+
+    def _velocity(self, msg, source):
+        velocity = (msg.linear.x, msg.linear.y, msg.linear.z,
+                    msg.angular.x, msg.angular.y, msg.angular.z)
+        with self._lock:
+            if not self._stopped:
+                self._control.command(source, velocity, time.monotonic())
+
+    def _publish(self, decision):
+        msg = Twist()
+        (msg.linear.x, msg.linear.y, msg.linear.z,
+         msg.angular.x, msg.angular.y, msg.angular.z) = decision.velocity
+        self._cmd.publish(msg)
+        self._status.publish(String(data=decision.reason))
+        self._latched.publish(Bool(data=self._control.stop_latched))
+
+    def stop(self):
+        with self._lock:
+            if not self._stopped:
+                self._stopped = True
+                self._publish(Decision("shutdown"))
+
+    def run(self):
+        period = 1.0 / self._control.cfg.publish_rate
+        try:
+            while not rospy.is_shutdown():
+                start = time.monotonic()
+                with self._lock:
+                    if self._stopped:
+                        break
+                    decision = self._control.output(time.monotonic())
+                    self._publish(decision)
+                if decision.reason != self._previous:
+                    rospy.loginfo("Velocity arbitration: %s", decision.reason)
+                    self._previous = decision.reason
+                time.sleep(max(0.0, start + period - time.monotonic()))
+        finally:
+            self.stop()
+
+
+if __name__ == "__main__":
+    rospy.init_node("cmd_vel_arbiter")
+    try:
+        cfg = ArbiterConfig(**{f.name: rospy.get_param("~" + f.name, f.default)
+                               for f in fields(ArbiterConfig)})
+        node = ArbiterNode(cfg)
+    except (ValueError, TypeError) as exc:
+        rospy.logfatal("Invalid arbiter configuration: %s", exc)
+        raise SystemExit(2)
+    node.run()

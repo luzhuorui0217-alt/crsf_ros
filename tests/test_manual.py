@@ -106,6 +106,7 @@ class ManualTests(unittest.TestCase):
     def test_custom_mapping_and_inversions(self):
         self.ctl = ManualController(ManualConfig(
             linear_channel=5, steering_channel=6, mode_channel=7, speed_channel=8,
+            deadman_channel=11,
             invert_linear=True, invert_steering=False, invert_mode=True, invert_speed=True))
         values = [0.0] * 16
         values[6] = 1
@@ -115,3 +116,22 @@ class ManualTests(unittest.TestCase):
         values[4:8] = [1, -1, 0, -1]
         self.ctl.update(values, True, 0.02)
         self.assertEqual(self.ctl.output(0.02), Command(Mode.MANUAL, True, True, -0.5, -1))
+
+    def test_physical_stop_and_hold_to_run(self):
+        with self.assertRaises(ValueError):
+            ManualConfig(deadman_channel=3)
+        self.send(mode=1)  # locked STOP is not a physical reset
+        self.assertFalse(self.ctl.stop_selected)
+        self.send(mode=-1, x=1)
+        self.assertFalse(self.ctl.stop_selected)
+        self.send(mode=-1)
+        self.assertTrue(self.ctl.stop_selected)
+        data = axes()
+        for value in (-1, 0.5, 1, 0, 1):
+            data[5] = value
+            self.ctl.update(data, True, 0.01)
+            self.assertEqual(self.ctl.deadman, value > 0.5)
+            self.assertFalse(self.ctl.stop_selected)
+        self.ctl.output(0.2)
+        self.assertFalse(self.ctl.deadman)
+        self.assertFalse(self.ctl.stop_selected)

@@ -1,0 +1,5 @@
+# 本机单调时钟，超时单位为秒。任一路被选中的速度过期后停车，不切到另一来源。
+publish_rate: 50.0
+rc_timeout: 0.20       # 遥控连接、模式与手动使能等周期状态的最大间隔
+manual_timeout: 0.15  # /cmd_vel_manual
+nav_timeout: 0.50     # /cmd_vel_nav，按导航控制频率调整

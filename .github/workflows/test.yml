@@ -36,4 +36,5 @@ jobs:
               cd src/crsf_ros
               python3 -m unittest discover -s tests -v
               python3 tools/ros_smoke.py
+              python3 tools/arbiter_smoke.py
             '

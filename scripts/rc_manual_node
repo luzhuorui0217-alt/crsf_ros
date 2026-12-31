@@ -22,6 +22,8 @@ class ManualNode:
         self._mode = rospy.Publisher("rc/mode", UInt8, queue_size=1)
         self._fast = rospy.Publisher("rc/high_speed", Bool, queue_size=1)
         self._enabled = rospy.Publisher("rc/manual_enabled", Bool, queue_size=1)
+        self._deadman = rospy.Publisher("rc/deadman", Bool, queue_size=1)
+        self._stop_selected = rospy.Publisher("rc/stop_selected", Bool, queue_size=1)
         self._input = rospy.Subscriber("sbus/joy", Joy, self.on_input,
                                        queue_size=1, tcp_nodelay=True)
         rospy.on_shutdown(self.stop)
@@ -40,10 +42,12 @@ class ManualNode:
         velocity = Twist()
         velocity.linear.x = command.linear
         velocity.angular.z = command.angular
-        self._cmd.publish(velocity)
+        self._deadman.publish(Bool(data=self.control.deadman))
         self._mode.publish(UInt8(data=int(command.mode)))
+        self._stop_selected.publish(Bool(data=self.control.stop_selected))
         self._fast.publish(Bool(data=command.high_speed))
         self._enabled.publish(Bool(data=command.enabled))
+        self._cmd.publish(velocity)
 
     def stop(self):
         with self._lock:

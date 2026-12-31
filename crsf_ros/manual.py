@@ -19,10 +19,12 @@ class ManualConfig:
     steering_channel: int = 1
     mode_channel: int = 10
     speed_channel: int = 9
+    deadman_channel: int = 6
     invert_linear: bool = False
     invert_steering: bool = True
     invert_mode: bool = False
     invert_speed: bool = False
+    invert_deadman: bool = False
     low_linear: float = 0.25
     low_angular: float = 0.5
     high_linear: float = 0.5
@@ -40,9 +42,9 @@ class ManualConfig:
             elif type(value) is not field.type:
                 raise ValueError("invalid type for " + field.name)
         channels = (self.linear_channel, self.steering_channel,
-                    self.mode_channel, self.speed_channel)
-        if len(set(channels)) != 4 or not all(1 <= ch <= 16 for ch in channels):
-            raise ValueError("use four distinct channels in CH1..CH16")
+                    self.mode_channel, self.speed_channel, self.deadman_channel)
+        if len(set(channels)) != 5 or not all(1 <= ch <= 16 for ch in channels):
+            raise ValueError("use five distinct channels in CH1..CH16")
         if not (0 <= self.low_linear <= self.high_linear
                 and 0 <= self.low_angular <= self.high_angular):
             raise ValueError("expected 0 <= low <= high for both speed limits")
@@ -69,6 +71,8 @@ class ManualController:
     def reset(self):
         self._last_input = None
         self._stop_seen = False
+        self.deadman = False
+        self.stop_selected = False
         self._command = Command()
 
     def output(self, now: float) -> Command:
@@ -96,6 +100,9 @@ class ManualController:
         centered = throttle == steering == 0.0
         selector = axis(cfg.mode_channel, cfg.invert_mode)
         fast = axis(cfg.speed_channel, cfg.invert_speed) > 0.5
+        self.deadman = axis(cfg.deadman_channel, cfg.invert_deadman) > 0.5
+        # A reported STOP caused by a fault is not an operator reset.
+        self.stop_selected = selector <= -0.5 and centered
 
         # Require an explicit neutral STOP after startup, signal loss or timeout.
         if selector <= -0.5:

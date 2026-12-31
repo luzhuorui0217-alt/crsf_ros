@@ -1,0 +1,27 @@
+<launch>
+  <arg name="port" default="/dev/ttyUSB0"/>
+  <arg name="baudrate" default="100000"/>
+  <arg name="sbus_config" default="$(find crsf_ros)/config/sbus.yaml"/>
+  <arg name="manual_config" default="$(find crsf_ros)/config/manual.yaml"/>
+  <arg name="arbiter_config" default="$(find crsf_ros)/config/arbiter.yaml"/>
+  <arg name="nav_topic" default="cmd_vel_nav"/>
+  <arg name="output_topic" default="cmd_vel"/>
+  <arg name="emergency_stop_topic" default="emergency_stop"/>
+  <arg name="fault_topic" default="chassis_fault"/>
+  <arg name="stop_topic" default="stop_request"/>
+
+  <include file="$(find crsf_ros)/launch/manual.launch">
+    <arg name="port" value="$(arg port)"/>
+    <arg name="baudrate" value="$(arg baudrate)"/>
+    <arg name="sbus_config" value="$(arg sbus_config)"/>
+    <arg name="config" value="$(arg manual_config)"/>
+  </include>
+  <include file="$(find crsf_ros)/launch/arbiter.launch">
+    <arg name="config" value="$(arg arbiter_config)"/>
+    <arg name="nav_topic" value="$(arg nav_topic)"/>
+    <arg name="output_topic" value="$(arg output_topic)"/>
+    <arg name="emergency_stop_topic" value="$(arg emergency_stop_topic)"/>
+    <arg name="fault_topic" value="$(arg fault_topic)"/>
+    <arg name="stop_topic" value="$(arg stop_topic)"/>
+  </include>
+</launch>

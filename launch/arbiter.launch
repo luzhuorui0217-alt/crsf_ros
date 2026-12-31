@@ -1,0 +1,18 @@
+<launch>
+  <arg name="config" default="$(find crsf_ros)/config/arbiter.yaml"/>
+  <arg name="manual_topic" default="cmd_vel_manual"/>
+  <arg name="nav_topic" default="cmd_vel_nav"/>
+  <arg name="output_topic" default="cmd_vel"/>
+  <arg name="emergency_stop_topic" default="emergency_stop"/>
+  <arg name="fault_topic" default="chassis_fault"/>
+  <arg name="stop_topic" default="stop_request"/>
+  <node name="cmd_vel_arbiter" pkg="crsf_ros" type="cmd_vel_arbiter" output="screen" clear_params="true">
+    <rosparam command="load" file="$(arg config)"/>
+    <remap from="cmd_vel_manual" to="$(arg manual_topic)"/>
+    <remap from="cmd_vel_nav" to="$(arg nav_topic)"/>
+    <remap from="cmd_vel" to="$(arg output_topic)"/>
+    <remap from="emergency_stop" to="$(arg emergency_stop_topic)"/>
+    <remap from="chassis_fault" to="$(arg fault_topic)"/>
+    <remap from="stop_request" to="$(arg stop_topic)"/>
+  </node>
+</launch>
