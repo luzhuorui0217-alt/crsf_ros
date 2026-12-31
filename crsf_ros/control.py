@@ -8,22 +8,17 @@ from .protocol import LINK_STATISTICS, RC_CHANNELS, decode_channels, link_qualit
 
 
 @dataclass(frozen=True)
-class Config:
+class BaseConfig:
     port: str = "/dev/ttyUSB0"
     baudrate: int = 420000
     publish_rate: float = 50.0
     rc_timeout: float = 0.30
-    link_timeout: float = 1.0
-    require_link_stats: bool = False
     channel_min: int = 172
-    channel_mid: int = 992
     channel_max: int = 1811
     linear_channel: int = 2
     angular_channel: int = 1
-    enable_channel: int = 5
     invert_linear: bool = False
     invert_angular: bool = True
-    deadzone: float = 0.05
     max_linear: float = 0.5
     max_angular: float = 1.0
 
@@ -39,8 +34,27 @@ class Config:
             raise ValueError("set a serial port path and a positive baudrate")
         if not 1 <= self.publish_rate <= 500:
             raise ValueError("publish_rate must be in [1, 500] Hz")
-        if min(self.rc_timeout, self.link_timeout) <= 1.0 / self.publish_rate:
-            raise ValueError("timeouts must exceed one publishing period")
+        if self.rc_timeout <= 1.0 / self.publish_rate:
+            raise ValueError("rc_timeout must exceed one publishing period")
+        if not 0 <= self.channel_min < self.channel_max <= 2047:
+            raise ValueError("expected 0 <= channel_min < channel_max <= 2047")
+        if min(self.max_linear, self.max_angular) < 0:
+            raise ValueError("speed limits must be nonnegative")
+
+
+@dataclass(frozen=True)
+class Config(BaseConfig):
+    """CRSF configuration."""
+    link_timeout: float = 1.0
+    require_link_stats: bool = False
+    channel_mid: int = 992
+    enable_channel: int = 5
+    deadzone: float = 0.05
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.link_timeout <= 1.0 / self.publish_rate:
+            raise ValueError("link_timeout must exceed one publishing period")
         if not 0 <= self.channel_min < self.channel_mid < self.channel_max <= 2047:
             raise ValueError("expected 0 <= channel_min < channel_mid < channel_max <= 2047")
         channels = (self.linear_channel, self.angular_channel, self.enable_channel)
@@ -48,8 +62,8 @@ class Config:
             raise ValueError("use CH1-16, or 0 to omit the enable switch")
         if len(set(channels)) != 3:
             raise ValueError("linear, angular and enable channels must be distinct")
-        if not 0 <= self.deadzone < 1 or min(self.max_linear, self.max_angular) < 0:
-            raise ValueError("expected deadzone in [0, 1) and nonnegative speed limits")
+        if not 0 <= self.deadzone < 1:
+            raise ValueError("expected deadzone in [0, 1)")
 
 
 def normalize(raw: int, cfg: Config) -> float:
@@ -71,6 +85,7 @@ class Output:
     enabled: bool = False
     linear: float = 0.0
     angular: float = 0.0
+    lateral: float = 0.0
 
 
 @dataclass(frozen=True)

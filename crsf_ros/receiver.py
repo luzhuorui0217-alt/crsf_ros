@@ -9,19 +9,28 @@ try:
 except ImportError:  # pySerial loopback tests on Windows
     TermiosError = OSError
 
-from .control import Config, Controller
+from .control import BaseConfig, Controller
 from .protocol import Parser
+from .sbus import SbusConfig, SbusController, SbusParser
 
 
 class Receiver:
     RETRY_SECONDS = 1.0
     MAX_READ = 4095  # Linux noncanonical tty input buffer capacity
 
-    def __init__(self, config: Config, addresses=(0xC8, 0x00), *,
+    def __init__(self, config: BaseConfig, addresses=(0xC8, 0x00), *,
                  open_port=serial.Serial, clock=time.monotonic):
         self.cfg = config
-        self.parser = Parser(addresses)
-        self.controller = Controller(config)
+        if isinstance(config, SbusConfig):
+            self.parser = SbusParser()
+            self.controller = SbusController(config)
+            self._parity = serial.PARITY_EVEN
+            self._stopbits = serial.STOPBITS_TWO
+        else:
+            self.parser = Parser(addresses)
+            self.controller = Controller(config)
+            self._parity = serial.PARITY_NONE
+            self._stopbits = serial.STOPBITS_ONE
         self._open = open_port
         self._clock = clock
         self._port = None
@@ -47,8 +56,8 @@ class Receiver:
             if self._port is None and now >= self._next_attempt:
                 self._port = self._open(
                     port=self.cfg.port, baudrate=self.cfg.baudrate,
-                    bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
-                    stopbits=serial.STOPBITS_ONE, timeout=0, exclusive=True,
+                    bytesize=serial.EIGHTBITS, parity=self._parity,
+                    stopbits=self._stopbits, timeout=0, exclusive=True,
                 )
                 self._port.reset_input_buffer()
                 self._last_poll = self._clock()

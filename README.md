@@ -2,18 +2,16 @@
 
 [![ROS Noetic](https://github.com/luzhuorui0217-alt/crsf_ros/actions/workflows/test.yml/badge.svg)](https://github.com/luzhuorui0217-alt/crsf_ros/actions/workflows/test.yml)
 
-在 Ubuntu 20.04 ARM64 工控机上，用 ROS 1 Noetic 读取航模接收机输出的 CRSF 串口数据。节点发布 16 路原始值、归一化通道、连接状态、使能状态和底盘速度指令 `geometry_msgs/Twist`。默认按差速底盘映射，速度由摇杆位置计算，实际车速需由底盘反馈。
+在 Ubuntu 20.04 ARM64 工控机上，用 ROS 1 Noetic 读取航模接收机的 **D4WD SBUS** 或 **CRSF** 串口数据。节点根据摇杆位置生成底盘指令 `geometry_msgs/Twist`，实际车速需由底盘反馈。先确认接收机输出协议，同一串口只启动一个节点。
 
-**首次调试请断开动力或架空驱动轮，将速度话题改到 `/crsf/test_cmd_vel`。** 在验证通道方向、使能和断联停车后，再接入底盘。底盘控制器需要独立的指令超时停车功能和急停措施，避免进程退出、主机断电或 ROS 网络中断时持续执行旧速度。
+| 接收机输出 | 启动文件 | 默认串口 | 速度话题 | 底盘映射 |
+| --- | --- | --- | --- | --- |
+| D4WD SBUS | [sbus.launch](launch/sbus.launch) | 100000 8E2 | `/cmd_vel_rc` | CH2 前后、CH1 横移、CH4 旋转、CH10 模式 |
+| CRSF | [crsf.launch](launch/crsf.launch) | 420000 8N1 | `/cmd_vel` | CH2 前后、CH1 转向、CH5 使能 |
 
-## 1. 接线与接收机
+**首次调试请断开动力或架空驱动轮，使用独立测试话题。** 验证通道方向、使能和断联停车后，再接入底盘。底盘控制器需要独立的指令超时停车功能和急停措施，避免进程退出、主机断电或 ROS 网络中断时持续执行旧速度。导航和遥控并存时请用速度仲裁器。
 
-- 使用已对频、串口输出设置为 CRSF 的接收机。接收机 **TX → 工控机 UART RX**，**GND → GND**。只接收数据，不需要接工控机 TX。
-- 接收机按自身规格供电。确认串口为非反相 3.0–3.3 V 逻辑电平，使用支持目标波特率的 USB 转 TTL 适配器或板载 UART。不要直接接 RS-232 或 RS-485 电气接口。[TBS 双线串口规范](https://github.com/tbs-fpv/tbs-crsf-spec/blob/main/crsf.md#dual-wire-full-duplex-uart)
-- 串口为 8N1。默认使用 [ExpressLRS 常用的 420000 波特率](https://www.expresslrs.org/quick-start/ardupilot-setup/)，TBS 规范默认值为 416666。按接收机设置选择，节点不做自动协商。
-- 若接收机支持，请把失控保护配置为 **Cut / No pulses**，实测关闭发射机时通道帧停发。若接收机在失联时继续发送最后的摇杆值，且不提供能反映失联的链路统计，单靠通道帧无法判断无线链路是否正常。[CRSF 0x16 说明](https://github.com/tbs-fpv/tbs-crsf-spec/blob/main/crsf.md#0x16-rc-channels-packed-payload)
-
-## 2. 编译
+## 编译或更新
 
 假设已经安装 ROS Noetic 和 catkin。下面用 `~/catkin_ws` 作为工作空间。
 
@@ -31,7 +29,71 @@ source devel/setup.bash
 
 用 `ls -l /dev/serial/by-id/` 或 `ls -l /dev/ttyUSB* /dev/ttyACM*` 确认设备名。板载 UART 也可能是 `/dev/ttyTHS*` 或 `/dev/ttyS*`，应确保没有串口控制台或其他进程占用。若设备属于 `dialout` 且当前用户不在该组，执行 `sudo usermod -aG dialout "$USER"` 并注销重新登录。固定部署时可将 `port` 指向稳定的 `/dev/serial/by-id/...` 路径。
 
-## 3. 先在测试话题上检查
+已有该仓库的用户可在工作空间里更新并重新编译。
+
+```bash
+source /opt/ros/noetic/setup.bash
+cd ~/catkin_ws
+git -C src/crsf_ros pull --ff-only
+catkin_make
+source devel/setup.bash
+```
+
+## D4WD SBUS 接线与启动
+
+接收机 SBUS 输出经合适的电平转换和反相处理后接 UART RX，共地，接收机按自身规格供电。标准 SBUS 使用反相串口，需使用支持 RX 反相的硬件、外部反相器或接收机的非反相输出。若适配器已处理反相，请勿重复反相。普通串口收到字节后再按位取反无法修复起始位和奇偶校验。参考 [SBUS 线路与帧格式](https://github.com/bolderflight/sbus#sbus)。
+
+先将速度重映射到测试话题，确认没有底盘订阅该话题。
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+roslaunch crsf_ros sbus.launch port:=/dev/ttyUSB0 cmd_vel_topic:=/sbus/test_cmd_vel
+```
+
+另开终端观察输入和输出。
+
+```bash
+source ~/catkin_ws/devel/setup.bash
+rostopic echo /sbus/channels_raw
+rostopic echo /sbus/channels_mapped
+rostopic echo /sbus/flags
+rostopic echo /sbus/enabled
+rostopic echo /sbus/test_cmd_vel
+```
+
+1. 将 CH10 拨至中位或低位，CH1、CH2、CH4 回中。检查三个速度通道的映射值均为 0，`connected=true` 且 `enabled=false`。
+2. 保持摇杆回中，将 CH10 拨到高位。确认 `enabled=true`，再分别测试前进、横移、旋转。任一轴偏离中位时拨高，需重新执行第 1 步。
+3. 将 CH10 切回中位或低位，确认三轴速度归零。分别测试关闭发射机和拔出串口，确认停车。重连时即使 CH10 已在高位，也要回中并重新切换才能运动。
+4. 关闭测试节点。正式运行用 `roslaunch crsf_ros sbus.launch port:=/dev/ttyUSB0`，默认发布到 `/cmd_vel_rc`。若底盘直接订阅 `/cmd_vel`，确认没有其他指令源后可加 `cmd_vel_topic:=/cmd_vel`。
+
+### SBUS 话题
+
+| 话题 | 消息类型 | 含义 |
+| --- | --- | --- |
+| `/cmd_vel_rc` | `geometry_msgs/Twist` | 默认 50 Hz，未使能或输入失效时持续发送零速度 |
+| `/sbus/channels_raw` | `std_msgs/UInt16MultiArray` | 16 路 11 位原始值，数组下标 0 对应 CH1 |
+| `/sbus/channels_mapped` | `std_msgs/Int16MultiArray` | 对照 STM32 的整型通道值，范围 ±2000，已处理死区 |
+| `/sbus/channels` | `std_msgs/Float32MultiArray` | 映射值除以 2000，范围 [-1, 1] |
+| `/sbus/flags` | `std_msgs/UInt8` | 最新完整帧的状态字节，失去输入时不再更新 |
+| `/sbus/connected` | `std_msgs/Bool` | 最近的接收数据通过状态检查且未超时 |
+| `/sbus/enabled` | `std_msgs/Bool` | 允许底盘运动 |
+
+每轮处理全部帧，只发布最新一帧的通道与状态字节。异常状态帧也会提供诊断数据，不能直接将通道数组作为有效运动指令。
+
+### 与 STM32 工程的核对结果
+
+- 两份工程使用相同的串口参数与解码公式。帧长 25 字节，下标 0 为 `0x0F`，1–22 为低位优先的 16 路 11 位通道，23 为状态，24 为 `0x00`。该格式没有 CRC，驱动按固定长度与首尾字节同步，不接收 SBUS2 的其他帧尾。通道位翻转可能无法被检测。
+- 按解码函数实际使用的 326–1659 限幅，先计算 `((raw - 326) * 4000) // 1333 - 2000`，再将绝对值不超过 50 的结果置零。默认原始值 976–1009 均归零。头文件注释的中位 1024 按实际公式会得到 +94，请在实机上检查中位并按需调整 [sbus.yaml](config/sbus.yaml) 的端点或遥控器微调。
+- CH10 映射值为正时选择底盘，为零或负时分别对应机械臂或龙门架，节点只控制底盘。CH2、CH1、CH4 分别控制 `linear.x`、`linear.y` 和 `angular.z`，默认保留原通道正负号。ROS 速度使用独立的物理限幅，默认 0.5 m/s、0.5 m/s 和 1.0 rad/s。可分别调整 `max_linear`、`max_lateral`、`max_angular` 及各轴的 `invert_*`。不支持横移时将 `max_lateral` 设为 0。
+- 原工程对任意非零状态停车，默认 `strict_flags: true` 沿用该行为。标准 SBUS 的位 0、1 表示 CH17、CH18 数字开关，位 2 表示丢帧，位 3 表示接收机进入失控保护。确认使用数字通道时，可将 `strict_flags` 设为 false，仅放行最低两位。丢帧、失控和保留位异常始终触发停车并解除使能。
+- 额外增加启动与恢复回中检查、串口自动重连和单调时钟超时。默认 `rc_timeout: 0.15` 秒，从上一次有效输入开始按轮询周期检查。若接收机失联后持续输出原值且状态字节正常，软件无法可靠辨认失联。必须实测发射机关机时的接收机行为。
+
+## CRSF 接线与启动
+
+- 使用已对频、串口输出设置为 CRSF 的接收机。接收机 **TX → 工控机 UART RX**，**GND → GND**。只接收数据，不需要接工控机 TX。
+- 接收机按自身规格供电。确认串口为非反相 3.0–3.3 V 逻辑电平，使用支持目标波特率的 USB 转 TTL 适配器或板载 UART。不要直接接 RS-232 或 RS-485 电气接口。[TBS 双线串口规范](https://github.com/tbs-fpv/tbs-crsf-spec/blob/main/crsf.md#dual-wire-full-duplex-uart)
+- 串口为 8N1。默认使用 [ExpressLRS 常用的 420000 波特率](https://www.expresslrs.org/quick-start/ardupilot-setup/)，TBS 规范默认值为 416666。按接收机设置选择，节点不做自动协商。
+- 若接收机支持，请把失控保护配置为 **Cut / No pulses**，实测关闭发射机时通道帧停发。若接收机在失联时继续发送最后的摇杆值，且不提供能反映失联的链路统计，单靠通道帧无法判断无线链路是否正常。[CRSF 0x16 说明](https://github.com/tbs-fpv/tbs-crsf-spec/blob/main/crsf.md#0x16-rc-channels-packed-payload)
 
 ```bash
 source ~/catkin_ws/devel/setup.bash
@@ -61,7 +123,7 @@ roslaunch crsf_ros crsf.launch port:=/dev/ttyUSB0 baudrate:=420000
 
 未使能时本节点会持续发布零速度。如果同时运行导航或其他遥控源，请通过 `cmd_vel_topic:=/teleop/cmd_vel` 接入速度仲裁器，避免多个节点直接写同一底盘话题。
 
-## 4. 话题与参数
+### CRSF 话题与参数
 
 | 默认话题 | 消息类型 | 含义 |
 | --- | --- | --- |
@@ -89,7 +151,7 @@ roslaunch crsf_ros crsf.launch port:=/dev/ttyUSB0 baudrate:=420000
 | `require_link_stats` | false | 设为 true 时从启动起就要求收到有效的非零上行 LQ |
 | `addresses` | [0xC8, 0x00] | 可接收的 CRSF 地址或同步字节列表 |
 
-## 5. 校验和失联逻辑
+### CRSF 校验和失联逻辑
 
 - 解析任意分段到达的二进制流，要求帧长度字段为 2–62。对类型和完整载荷验证 CRC-8/DVB-S2，多项式 0xD5，初值 0。CRC 错误会重新搜索帧首。
 - 仅 `0x16` 的有效载荷能刷新通道超时。前 22 字节按低位优先解出 16 个 11 位通道，允许附加状态字节。暂不解码 `0x17` 子集帧、SBUS 或 iBUS。
@@ -97,7 +159,7 @@ roslaunch crsf_ros crsf.launch port:=/dev/ttyUSB0 baudrate:=420000
 - 失联超时使用单调时钟，不受仿真时钟暂停影响。统计帧、其他遥测和错误帧均不能单独保活。超时按轮询周期检查，默认 0.30 秒从最后有效通道帧算起，另有接收机自身的失控检测和系统调度延迟。
 - 串口异常时清除状态并每秒重试。若进程停顿超过通道超时或一次读满 4095 字节，丢弃积压数据并解除使能。正常关闭时尝试发送一次零速度，底盘仍需独立超时保护。
 
-## 6. 无硬件测试
+## 无硬件测试
 
 ```bash
 source ~/catkin_ws/devel/setup.bash
@@ -106,4 +168,4 @@ python3 -m unittest discover -s tests -v
 python3 tools/ros_smoke.py
 ```
 
-单元测试覆盖协议、通道映射、失联状态机、串口异常与 pySerial 回环。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口，通过实际 `roslaunch` 启动驱动，检查全部五个 ROS 话题。测试速度重映射到 `/crsf_test/velocity`。虚拟串口无法验证物理电平、UART 实际波特率、射频失控行为或底盘制动效果。
+单元测试覆盖两种协议、通道映射、失联状态机、串口异常与 pySerial 回环。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口，通过实际 `roslaunch` 分别启动两种模式，检查对应话题。可用 `python3 tools/ros_smoke.py sbus` 单独测试 SBUS。测试速度重映射到 `/crsf_test/velocity`。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。

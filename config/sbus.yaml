@@ -1,0 +1,21 @@
+# D4WD 接收机，100000 8E2。工控机 UART 接收端需处理 SBUS 电气反相。
+publish_rate: 50.0
+rc_timeout: 0.15          # 秒，连续没有可用的 SBUS 帧则停车
+strict_flags: true        # 与原工程一致，任何非零状态均停车。false 只放行 CH17/18
+
+# 先限幅并整数映射到 [-2000, 2000]，再设死区，最后除以 2000。
+channel_min: 326
+channel_max: 1659
+deadzone_units: 50
+
+# 速度轴回中后，将 CH10 从中位或低位拨到高位。
+linear_channel: 2
+lateral_channel: 1
+angular_channel: 4
+mode_channel: 10
+invert_linear: false
+invert_lateral: false
+invert_angular: false
+max_linear: 0.5           # m/s
+max_lateral: 0.5          # m/s，不支持横移的底盘设为 0.0
+max_angular: 1.0          # rad/s

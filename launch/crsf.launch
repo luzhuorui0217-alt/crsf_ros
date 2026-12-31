@@ -5,6 +5,7 @@
   <arg name="cmd_vel_topic" default="cmd_vel"/>
   <node name="crsf_node" pkg="crsf_ros" type="crsf_node" output="screen" clear_params="true">
     <rosparam command="load" file="$(arg config)"/>
+    <param name="protocol" value="crsf" type="str"/>
     <param name="port" value="$(arg port)" type="str"/>
     <param name="baudrate" value="$(arg baudrate)" type="int"/>
     <remap from="cmd_vel" to="$(arg cmd_vel_topic)"/>

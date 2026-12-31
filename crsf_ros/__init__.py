@@ -1,1 +1,1 @@
-"""CRSF receiver driver for ROS Noetic."""
+"""SBUS and CRSF receiver driver for ROS Noetic."""
