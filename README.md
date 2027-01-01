@@ -6,7 +6,7 @@
 
 | 接收机输出 | 启动文件 | 默认串口 | 速度话题 | 底盘映射 |
 | --- | --- | --- | --- | --- |
-| SBUS 遥控与导航仲裁 | [control.launch](launch/control.launch) | 100000 8E2 | `/cmd_vel` | CH10 选模式，手动时按住 CH6，自动时接收 `/cmd_vel_nav` |
+| SBUS 遥控与导航仲裁 | [control.launch](launch/control.launch) | 100000 8E2 | `/cmd_vel` | CH10 选模式，手动按住 CH6，自动接收 `/cmd_vel_nav`，输出带速度平滑 |
 | SBUS 美手双摇杆 | [manual.launch](launch/manual.launch) | 100000 8E2 | `/cmd_vel_manual` | CH3 前后、CH1 转向、CH10 模式、CH9 速度档 |
 | D4WD SBUS | [sbus.launch](launch/sbus.launch) | 100000 8E2 | `/cmd_vel_rc` | CH2 前后、CH1 横移、CH4 旋转、CH10 模式 |
 | CRSF | [crsf.launch](launch/crsf.launch) | 420000 8N1 | `/cmd_vel` | CH2 前后、CH1 转向、CH5 使能 |
@@ -82,6 +82,37 @@ roslaunch crsf_ros control.launch port:=/dev/ttyUSB0
 CH10 低位为停车挡。启动及遥控恢复时先将 CH10 拨低，CH3 和 CH1 回中。手动行驶时将 CH10 拨到中位，按住 CH6 再推摇杆。CH6 只影响手动挡，归一化读数大于 0.5 表示按下。按键通道和极性可在 [manual.yaml](config/manual.yaml) 中调整。
 
 切换速度来源或失去使能时清空旧指令。转换期间至少输出一轮零速度，随后只接受新来源在放行后发来的指令。即使导航持续发布，手动挡松键或手动指令超时也不会让导航接管。
+
+### 速度平滑与换向
+
+从 0.5.0 起，`cmd_vel_arbiter` 在每次仲裁后、发布最终速度前执行[速度平滑](crsf_ros/smoothing.py)。`control.launch` 和 `arbiter.launch` 默认启用，仍由一个节点发布 `/cmd_vel`。上游 `/cmd_vel_manual` 和 `/cmd_vel_nav` 保留原始目标，方便对照调试。单独运行 `manual.launch`、`sbus.launch` 或 `crsf.launch` 不经过此处理。
+
+四个参数均为正数，修改 [config/arbiter.yaml](config/arbiter.yaml) 后重启仲裁节点。也可复制该文件，在启动 `control.launch` 时通过 `arbiter_config:=/绝对路径/arbiter.yaml` 指定副本。
+
+| 参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `linear_accel` | 0.50 m/s² | 增大线速度的幅值 |
+| `linear_decel` | 1.00 m/s² | 减小线速度的幅值或手动回中 |
+| `angular_accel` | 1.00 rad/s² | 增大角速度的幅值 |
+| `angular_decel` | 2.00 rad/s² | 减小角速度的幅值或手动回中 |
+
+保持手动使能时，推杆、回中和切换高低速都会逐步改变输出。反向时先将对应分量减到零，至少发布一次零值，再反向加速。线速度和角速度独立计算，各自的三个分量共享变化率限额，斜向运动不会把每个轴的限额叠加。默认 50 Hz 下，从静止到 0.5 m/s 约需 1 秒，从 0.5 m/s 手动回中约需 0.5 秒。这是指令的变化时间，实际停车距离需要在本车上测量。
+
+| 输入或事件 | 最终输出行为 |
+| --- | --- |
+| CH6 持续按住，手动摇杆回中 | 按减速度降至零 |
+| 导航调整非零目标，包含转向和反向 | 按加减速度追踪目标 |
+| 松开 CH6、切换模式、停车挡、失联、输入异常或超时、外部停车信号 | 仲裁判定后本轮直接发零，清除平滑历史 |
+| 导航发送六个分量全为零的指令 | 直接发零。[move_base](https://github.com/ros-planning/navigation/blob/noetic-devel/move_base/src/move_base.cpp#L753-L756) 在代价地图过期时也会发送这种指令 |
+
+平滑器使用单调时钟的实际间隔，单步最多按两个发布周期计算，避免调度抖动带来大幅跳变。若输出停顿达到遥控状态和当前速度源两个超时值中较短的一个，恢复时先发零，诊断显示 `output_gap`。该算法按上次发出的速度计算，不依赖里程计。加减速度限制不会替代最高速度限制或底盘制动。
+
+首次验证可用 `output_topic:=/rc/test_cmd_vel` 启动 `control.launch`，断开动力后用下列命令对照手动目标与最终输出。持续按住 CH6，依次测试推杆、回中、反打和换档，再测试松开 CH6 是否直接归零。
+
+```bash
+rqt_plot /cmd_vel_manual/linear/x /rc/test_cmd_vel/linear/x
+rqt_plot /cmd_vel_manual/angular/z /rc/test_cmd_vel/angular/z
+```
 
 ### 导航与底盘接入
 
@@ -291,4 +322,4 @@ python3 tools/ros_smoke.py
 python3 tools/arbiter_smoke.py
 ```
 
-单元测试覆盖协议、通道映射、速度转换、失联、仲裁与串口异常。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口。`ros_smoke.py` 测试 CRSF、SBUS 和手动双节点。`arbiter_smoke.py` 启动三节点，模拟导航与外部安全信号并核对最终速度。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。
+单元测试覆盖协议、通道映射、速度转换、失联、仲裁、速度平滑与串口异常。集成测试在 Linux 上创建独立的 ROS Master 和虚拟串口。`ros_smoke.py` 测试 CRSF、SBUS 和手动双节点。`arbiter_smoke.py` 启动三节点，模拟导航与外部安全信号，检查手动和导航加减速、回中减速、换向过零及保护停车时的最终速度。虚拟串口无法验证物理电平、反相、实际波特率、奇偶校验、射频失控行为或底盘制动效果。

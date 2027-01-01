@@ -17,6 +17,10 @@ class ArbiterConfig:
     rc_timeout: float = 0.20
     manual_timeout: float = 0.15
     nav_timeout: float = 0.50
+    linear_accel: float = 0.50
+    linear_decel: float = 1.00
+    angular_accel: float = 1.00
+    angular_decel: float = 2.00
 
     def __post_init__(self):
         for field in fields(self):
@@ -27,6 +31,8 @@ class ArbiterConfig:
             raise ValueError("publish_rate must be in [1, 500] Hz")
         if min(self.rc_timeout, self.manual_timeout, self.nav_timeout) <= 1 / self.publish_rate:
             raise ValueError("all timeouts must exceed one publishing period")
+        if min(self.linear_accel, self.linear_decel, self.angular_accel, self.angular_decel) <= 0:
+            raise ValueError("acceleration and deceleration limits must be positive")
 
 
 @dataclass(frozen=True)
@@ -44,7 +50,7 @@ class VelocityArbiter:
         self._active_stops = set()
         self.stop_latched = False
         self._source = None
-        self._pending_zero = False
+        self._pending_zero = None
         self._discard("waiting_command")
 
     def _discard(self, reason):
@@ -88,7 +94,7 @@ class VelocityArbiter:
             # Never replay a command received before release, a source change
             # or an interlock. Even a short interruption gets a zero cycle.
             if self._source is not None:
-                self._pending_zero = True
+                self._pending_zero = "switching"
             self._source = source
             self._discard("waiting_command")
         return reason
@@ -120,22 +126,31 @@ class VelocityArbiter:
             return
         if len(velocity) != 6 or not all(math.isfinite(v) for v in velocity):
             self._discard("invalid_command")
-            self._pending_zero = True
+            self._pending_zero = "switching"
             return
+        # A newer target can arrive before the next output tick. Preserve
+        # one zero cycle for a gap or an explicit navigation stop.
+        if self._expired(now):
+            self._pending_zero = source + "_timeout"
         self._velocity = tuple(velocity)
         self._received = now
+        if source == "nav" and self._velocity == ZERO and not self._pending_zero:
+            self._pending_zero = "nav"
+
+    def _expired(self, now):
+        timeout = self.cfg.manual_timeout if self._source == "manual" else self.cfg.nav_timeout
+        return self._received is not None and not 0 <= now - self._received < timeout
 
     def output(self, now):
         reason = self._refresh(now)
-        if self._pending_zero:
-            self._pending_zero = False
-            if self._source is not None and self._velocity is not None:
-                return Decision("switching")
+        pending = self._pending_zero
+        self._pending_zero = None
         if self._source is None:
             return Decision(reason)
-        timeout = self.cfg.manual_timeout if self._source == "manual" else self.cfg.nav_timeout
-        if self._received is not None and not 0 <= now - self._received < timeout:
+        if self._expired(now):
             self._discard(self._source + "_timeout")
         if self._velocity is None:
             return Decision(self._missing)
+        if pending:
+            return Decision(pending)
         return Decision(reason, self._velocity)

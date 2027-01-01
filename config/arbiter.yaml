@@ -3,3 +3,10 @@ publish_rate: 50.0
 rc_timeout: 0.20       # 遥控连接、模式与手动使能等周期状态的最大间隔
 manual_timeout: 0.15  # /cmd_vel_manual
 nav_timeout: 0.50     # /cmd_vel_nav，按导航控制频率调整
+
+# 仅平滑仲裁放行的运动指令。以下均填正数，改动后重启仲裁节点。
+# 手动回中按减速度降到零，反向前先过零。保护停车和导航全零指令直接归零。
+linear_accel: 0.50    # 线加速度上限，m/s²
+linear_decel: 1.00    # 线减速度上限，m/s²
+angular_accel: 1.00   # 角加速度上限，rad/s²
+angular_decel: 2.00   # 角减速度上限，rad/s²

@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>crsf_ros</name>
-  <version>0.4.0</version>
-  <description>SBUS and CRSF drivers, manual control and velocity arbitration for ROS Noetic.</description>
+  <version>0.5.0</version>
+  <description>SBUS and CRSF drivers, manual control, velocity arbitration and smoothing for ROS Noetic.</description>
   <maintainer email="260002257+luzhuorui0217-alt@users.noreply.github.com">luzhuorui0217-alt</maintainer>
   <license>Unspecified</license>
   <url type="repository">https://github.com/luzhuorui0217-alt/crsf_ros</url>

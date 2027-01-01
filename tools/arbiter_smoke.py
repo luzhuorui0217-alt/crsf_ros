@@ -13,6 +13,7 @@ THROTTLE, STEERING, MODE, SPEED, DEADMAN = 3, 1, 10, 9, 6
 STOP, MANUAL, AUTO = 0, 1, 2
 ZERO = (0.0,) * 6
 STICK = (0.25, 0, 0, 0, 0, 0.5)
+REVERSE = tuple(-v for v in STICK)
 NAV = (0.125, 0, 0, 0, 0, -0.25)
 INTERLOCKS = ("/emergency_stop", "/chassis_fault", "/stop_request")
 
@@ -24,9 +25,30 @@ def channels(switch, move, held):
     raw[SPEED - 1] = low
     raw[DEADMAN - 1] = high if held else low
     if move:
-        raw[THROTTLE - 1] = high
-        raw[STEERING - 1] = low
+        raw[THROTTLE - 1], raw[STEERING - 1] = (high, low) if move > 0 else (low, high)
     return tuple(raw)
+
+
+def check_transition(label, samples, before, after, ramp):
+    """Inspect every output, including those between the steady-state checks."""
+    if not ramp:
+        # Delivery of the stop input is asynchronous. Allow the old command
+        # until the switch to zero, but never a ramp or a nonzero tail.
+        first_zero = samples.index(ZERO)
+        if any(v != before for v in samples[:first_zero]) or any(
+                v != ZERO for v in samples[first_zero:]):
+            raise AssertionError(f"{label}: expected immediate stop, got {samples}")
+        return
+
+    # Check shape, not callback times: scheduler jitter can batch ROS messages.
+    for axis, name in ((0, "linear.x"), (5, "angular.z")):
+        start, goal = before[axis], after[axis]
+        values = [start] + [v[axis] for v in samples]
+        direction = 1 if goal > start else -1
+        if (len(set(values) - {start, goal}) < 3
+                or any((b - a) * direction < 0 for a, b in zip(values, values[1:]))
+                or (start * goal < 0 and 0.0 not in values)):
+            raise AssertionError(f"{label}: invalid {name} ramp {values}")
 
 
 def check_graph(rospy):
@@ -76,20 +98,25 @@ def run_test(uart, launch):
         ("/sbus/connected", Bool, "connected"),
         ("/sbus/channels_raw", UInt16MultiArray, "raw"),
     )
-    subscriptions = [rospy.Subscriber(topic, kind, receive, key, queue_size=5)
+    subscriptions = [rospy.Subscriber(topic, kind, receive, key, queue_size=50)
                      for topic, kind, key in topics]
     navigation = rospy.Publisher("/cmd_vel_nav", Twist, queue_size=1)
-    goal = Twist()
-    goal.linear.x, goal.angular.z = NAV[0], NAV[-1]
     safety = {}
+    previous = ZERO
 
     def check(label, switch, output=ZERO, *, move=False, held=False, locked=False,
-              nav=True, active=(), stay_stopped=False, timeout=2.0):
+              nav=NAV, active=(), stay_stopped=False, ramp=False, timeout=2.0):
+        nonlocal previous
+        samples = []
+        goal = Twist()
+        if nav is not None:
+            goal.linear.x, goal.angular.z = nav[0], nav[-1]
         connected = switch is not None
         mode = switch if connected and not locked else STOP
+        stick = REVERSE if move < 0 else STICK
         expected = dict(output=output, connected=connected, mode=mode, deadman=held,
                         stop_selected=switch == STOP and not move,
-                        enabled=mode == MANUAL, manual=STICK if mode == MANUAL and move else ZERO)
+                        enabled=mode == MANUAL, manual=stick if mode == MANUAL and move else ZERO)
         if connected:
             expected["raw"] = channels(switch, move, held)
             wire = sbus_frame(expected["raw"])
@@ -102,7 +129,7 @@ def run_test(uart, launch):
                 raise RuntimeError(f"control.launch exited during {label}")
             for name, publisher in safety.items():
                 publisher.publish(Bool(data=name in active))
-            if nav:
+            if nav is not None:
                 navigation.publish(goal)
             if connected:
                 uart.write(wire)
@@ -111,8 +138,10 @@ def run_test(uart, launch):
                 stamp, key, value = received.get_nowait()
                 if stamp < start:
                     continue
-                if stay_stopped and key == "output" and value != ZERO:
-                    raise AssertionError(f"{label}: unexpected motion {value}")
+                if key == "output":
+                    samples.append(value)
+                    if stay_stopped and value != ZERO:
+                        raise AssertionError(f"{label}: unexpected motion {value}")
                 latest[key] = value
             # Require repeated fresh samples of the entire chain. In particular
             # a stale zero immediately after clearing a fault cannot pass.
@@ -120,6 +149,9 @@ def run_test(uart, launch):
                 last_complete = latest.copy()
                 matches = matches + 1 if latest == expected else 0
                 if matches >= 5 and time.monotonic() - start >= 0.20:
+                    if ramp or (previous != ZERO and output == ZERO):
+                        check_transition(label, samples, previous, output, ramp)
+                    previous = output
                     print(f"PASS {label}", flush=True)
                     return
                 latest.clear()
@@ -136,13 +168,21 @@ def run_test(uart, launch):
         check("manual command without deadman", MANUAL, move=True, stay_stopped=True)
         check("recenter before holding deadman", MANUAL, stay_stopped=True)
         check("hold deadman at neutral", MANUAL, held=True, stay_stopped=True)
-        check("manual overrides live navigation", MANUAL, STICK, move=True, held=True)
+        check("manual ramp overrides live navigation", MANUAL, STICK, move=True, held=True, ramp=True)
+        check("manual reversal through zero", MANUAL, REVERSE, move=-1, held=True, ramp=True)
+        check("manual neutral deceleration", MANUAL, held=True, ramp=True)
+        check("manual restart ramp", MANUAL, STICK, move=True, held=True, ramp=True)
         check("release stops manual motion", MANUAL, move=True)
         check("stop blocks both sources", STOP, move=True, stay_stopped=True)
         check("neutral stop after motion", STOP, stay_stopped=True)
-        check("auto accepts navigation without deadman", AUTO, NAV, move=True)
-        check("navigation timeout while radio remains live", AUTO, nav=False)
-        check("stop after navigation timeout", STOP, nav=False, stay_stopped=True)
+        check("auto ramps navigation without deadman", AUTO, NAV, move=True, ramp=True)
+        faster = tuple(v * 2 for v in NAV)
+        check("navigation nonzero acceleration", AUTO, faster, nav=faster, ramp=True)
+        check("navigation nonzero deceleration", AUTO, NAV, ramp=True)
+        check("navigation explicit zero stops immediately", AUTO, nav=ZERO)
+        check("navigation restarts from zero", AUTO, NAV, ramp=True)
+        check("navigation timeout while radio remains live", AUTO, nav=None)
+        check("stop after navigation timeout", STOP, nav=None, stay_stopped=True)
 
         for name in INTERLOCKS:
             safety[name] = rospy.Publisher(name, Bool, queue_size=1)

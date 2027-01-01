@@ -10,11 +10,13 @@ from geometry_msgs.msg import Twist
 from std_msgs.msg import Bool, String, UInt8
 
 from crsf_ros.arbiter import ArbiterConfig, Decision, STOP_SIGNALS, VelocityArbiter
+from crsf_ros.smoothing import VelocitySmoother
 
 
 class ArbiterNode:
     def __init__(self, config):
         self._control = VelocityArbiter(config)
+        self._smoother = VelocitySmoother(config)
         self._lock = threading.RLock()
         self._stopped = False
         self._previous = None
@@ -80,7 +82,8 @@ class ArbiterNode:
                 with self._lock:
                     if self._stopped:
                         break
-                    decision = self._control.output(time.monotonic())
+                    now = time.monotonic()
+                    decision = self._smoother.step(self._control.output(now), now)
                     self._publish(decision)
                 if decision.reason != self._previous:
                     rospy.loginfo("Velocity arbitration: %s", decision.reason)
